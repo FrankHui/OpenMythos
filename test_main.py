@@ -1,3 +1,23 @@
+"""
+主模型单元测试（新手说明）
+========================
+
+这个文件覆盖了 OpenMythos 的核心正确性：
+- 数学层面：RoPE 旋转不变性、LTI 注入稳定性
+- 结构层面：GQA/MLA 两种注意力路径
+- 系统层面：KV cache、生成流程、ACT 行为
+
+如果你第一次接触这个项目，建议从这些测试开始理解代码：
+1) `TestRoPE*`：位置编码到底做了什么
+2) `TestLTIInjection`：为什么循环不会数值爆炸
+3) `TestOpenMythosGQA/TestOpenMythosMLA`：端到端前向与生成
+
+References:
+- PyTest docs: https://docs.pytest.org/
+- RoPE: https://arxiv.org/abs/2104.09864
+- ACT (Universal Transformer): https://arxiv.org/abs/1807.03819
+"""
+
 import torch
 import pytest
 from open_mythos.main import (
@@ -26,6 +46,7 @@ B, T = 2, 8  # batch, sequence length
 
 
 def gqa_cfg(**overrides) -> MythosConfig:
+    # 提供一个“测试友好”的小配置，保证 CPU 下也能快速运行。
     defaults = dict(
         vocab_size=200,
         dim=64,
@@ -54,6 +75,7 @@ def gqa_cfg(**overrides) -> MythosConfig:
 
 
 def mla_cfg(**overrides) -> MythosConfig:
+    # 在同一基础配置上切换 attn_type，可直接比较 GQA 与 MLA 行为差异。
     return gqa_cfg(attn_type="mla", **overrides)
 
 
@@ -580,7 +602,7 @@ class TestOpenMythosGQA:
         assert not torch.allclose(logits_shallow, logits_deep)
 
     def test_kv_cache_generate_matches_no_cache(self):
-        # Single-token generation with and without cache should agree
+        # cache 路径与非 cache 路径应在数值上近似一致（同输入同参数）。
         torch.manual_seed(0)
         prompt = torch.randint(0, self.cfg.vocab_size, (1, T))
         with torch.no_grad():

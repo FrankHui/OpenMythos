@@ -42,6 +42,24 @@ Memory note
 -----------
 MoDA's unified attention has O(T·L) combined KV length.  For long sequences
 use the Triton kernel from https://github.com/hustvl/MoDA.
+
+中文补充说明（新手向）
+--------------------
+这个文件是“实验型大模块”：把 MoDA 注意力和 DeepSeek 风格 MoE 放在同一模型中。
+
+可以用下面的心智模型理解：
+1) 传统自注意力只看同层序列位置；
+2) MoDA 额外引入“深度维度”的读写缓存，让当前层还能读取历史层同 token 的信息；
+3) FFN 部分不用稠密 MLP，而是“共享专家 + 路由专家”的 MoE，
+   通过门控只激活一小部分专家来提升参数效率。
+
+如果你刚入门，建议先读 `open_mythos/main.py` 的主线版本，再回来读这个文件。
+本文件更像“高级实验分支”，工程复杂度和调参复杂度都更高。
+
+References:
+- Mixture-of-Depths Attention: https://arxiv.org/abs/2603.15619
+- DeepSeekMoE: https://arxiv.org/abs/2401.06066
+- DeepSeek-V3 reference code: https://github.com/deepseek-ai/DeepSeek-V3
 """
 
 from __future__ import annotations
@@ -408,8 +426,10 @@ class DeepSeekGate(nn.Module):
         logits = F.linear(x, self.weight)  # [T, N_r]
 
         if self.score_func == "softmax":
+            # softmax 路由：每个 token 在所有专家上形成概率分布（和为 1）。
             scores = logits.softmax(dim=-1, dtype=torch.float32)
         else:  # sigmoid (V3)
+            # sigmoid 路由：每个专家独立打分，后续 top-k 后再归一化。
             scores = logits.sigmoid().to(torch.float32)
 
         original_scores = scores  # un-biased; used for weights + balance loss
@@ -563,6 +583,7 @@ class DeepSeekMoE(nn.Module):
         for i, expert in enumerate(self.experts):
             if counts[i].item() == 0:
                 continue
+            # 找到“被分配给专家 i 的 token”，只对这部分 token 跑该专家前向。
             tok_idx, rank_in_k = torch.where(
                 indices == i
             )  # which tokens & which K slot
@@ -763,6 +784,7 @@ class MoDAAttention(nn.Module):
         K = self.k_proj(x).view(B, T, Hk, d).transpose(1, 2)
         V = self.v_proj(x).view(B, T, Hk, d).transpose(1, 2)
 
+        # 对当前层序列 K/Q 做位置旋转，保证与深度缓存读写在位置上可对齐。
         Q = apply_rotary_emb(Q, cos, sin)
         K = apply_rotary_emb(K, cos, sin)
 
@@ -772,6 +794,7 @@ class MoDAAttention(nn.Module):
         L = len(depth_k_cache)
 
         if L == 0:
+            # 没有深度缓存时，退化为标准因果自注意力。
             out = F.scaled_dot_product_attention(
                 Q,
                 K_e,
@@ -799,6 +822,7 @@ class MoDAAttention(nn.Module):
             depth_logits = torch.einsum("bhid,bhild->bhil", Q, K_depth_e) * self.scale
 
             # Unified softmax over T + L positions
+            # 关键点：同一个 softmax 同时分配“序列读”和“深度读”的注意力预算。
             combined = torch.cat([seq_logits, depth_logits], dim=-1)
             weights = F.softmax(combined, dim=-1)
             if self.training and self.dropout > 0.0:
@@ -1002,6 +1026,7 @@ class MoDAModel(nn.Module):
         balance_losses: List[torch.Tensor] = []
 
         for block in self.blocks:
+            # 每层都会把自己的 depth K/V 写入缓存，供后续层做 depth attention。
             x, k_write, v_write, bal = block(x, depth_k_cache, depth_v_cache, cos, sin)
             depth_k_cache.append(k_write)
             depth_v_cache.append(v_write)

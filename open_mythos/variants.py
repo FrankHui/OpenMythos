@@ -1,3 +1,23 @@
+"""
+模型规模配置表（新手说明）
+========================
+
+这个文件提供 `mythos_1b` 到 `mythos_1t` 的预设超参数。
+你可以把它理解成“开箱即用的配置模板”：
+- 想快速跑小实验：用 `mythos_1b` / `mythos_3b`
+- 想模拟更大模型结构：看更大变体的参数分配方式
+
+阅读建议：
+1) 先看 `dim / n_heads / max_loop_iters / n_experts` 这几个主参数；
+2) 再看 MLA 相关的 `kv_lora_rank / q_lora_rank / qk_*_dim`；
+3) 最后看 `rope_theta / act_threshold / lora_rank` 这类稳定性与推理深度参数。
+
+References:
+- Chinchilla scaling perspective: https://arxiv.org/abs/2203.15556
+- DeepSeekMoE (专家设计思路): https://arxiv.org/abs/2401.06066
+- Parcae (循环稳定性): https://arxiv.org/abs/2604.12946
+"""
+
 from open_mythos.main import MythosConfig
 
 # Parameter budget breakdown per variant:
@@ -8,6 +28,7 @@ from open_mythos.main import MythosConfig
 
 def mythos_1b() -> MythosConfig:
     """1B parameter config. Small research/fine-tuning model. dim=2048, 64 experts, 16 loop iters, 4k context."""
+    # 小规模起点：适合本地调试和快速迭代。
     return MythosConfig(
         vocab_size=32000,
         dim=2048,
@@ -35,6 +56,7 @@ def mythos_1b() -> MythosConfig:
 
 def mythos_3b() -> MythosConfig:
     """3B parameter config. Compact inference model. dim=3072, 64 experts, 16 loop iters, 4k context."""
+    # README 与训练脚本默认围绕该规格展开。
     return MythosConfig(
         vocab_size=32000,
         dim=3072,
@@ -62,6 +84,7 @@ def mythos_3b() -> MythosConfig:
 
 def mythos_10b() -> MythosConfig:
     """10B parameter config. Mid-scale general model. dim=4096, 128 experts, 24 loop iters, 8k context."""
+    # 进入中等规模后，同时提高循环深度与专家数量以增强推理与领域覆盖。
     return MythosConfig(
         vocab_size=32000,
         dim=4096,
@@ -116,6 +139,7 @@ def mythos_50b() -> MythosConfig:
 
 def mythos_100b() -> MythosConfig:
     """100B parameter config. Frontier-class model. dim=8192, 256 experts, 32 loop iters, 1M context, 128k output."""
+    # 长上下文版本：显著提高 max_seq_len / max_output_tokens。
     return MythosConfig(
         vocab_size=32000,
         dim=8192,
@@ -172,6 +196,7 @@ def mythos_500b() -> MythosConfig:
 
 def mythos_1t() -> MythosConfig:
     """1T parameter config. Maximum scale. dim=16384, 512 experts, 64 loop iters, 1M context, 128k output."""
+    # 理论超大规模配置，用于研究容量与推理深度上限，不适合普通硬件。
     return MythosConfig(
         vocab_size=100000,
         dim=16384,

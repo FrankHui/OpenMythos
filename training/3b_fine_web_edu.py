@@ -1,6 +1,29 @@
 #!/usr/bin/env python3
 """
-OpenMythos pretraining on FineWeb-Edu with FSDP + AdamW.
+OpenMythos 预训练脚本（新手说明）
+================================
+
+这个脚本展示了一个“可落地”的最小训练流程：
+1) 流式读取 FineWeb-Edu 数据；
+2) tokenizer 编码并切成固定长度训练样本；
+3) 构建 OpenMythos 3B 配置；
+4) 在单卡或多卡上执行训练（DDP/FSDP）；
+5) 周期性打印训练吞吐、验证 loss 和 perplexity；
+6) 定期保存 checkpoint。
+
+和工程相关的几个关键点：
+- 混合精度：优先 bf16；单卡 fp16 会启用 GradScaler；
+- 学习率：线性 warmup + cosine decay；
+- 验证评估：`evaluate_loss` 做轻量估计，便于观察训练趋势；
+- 数据流：`IterableDataset` + streaming，避免全量下载。
+
+References:
+- PyTorch FSDP docs:
+  https://pytorch.org/docs/stable/fsdp.html
+- FineWeb-Edu dataset:
+  https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu
+- Chinchilla scaling:
+  https://arxiv.org/abs/2203.15556
 
 Single GPU:
     python training/3b_fine_web_edu.py
@@ -52,6 +75,7 @@ class FineWebEduDataset(IterableDataset):
         num_workers = worker.num_workers if worker else 1
         worker_id = worker.id if worker else 0
 
+        # 这里同时按“进程数 × DataLoader worker 数”切 shard，避免重复读相同样本。
         total_shards = self.world_size * num_workers
         shard_index = self.rank * num_workers + worker_id
 
@@ -97,6 +121,7 @@ def main():
     # ------------------------------------------------------------------
     # Distributed init
     # ------------------------------------------------------------------
+    # 通过环境变量判断是否在 torchrun/DDP 环境中启动。
     ddp = int(os.environ.get("RANK", -1)) != -1
     if ddp:
         dist.init_process_group("nccl")
@@ -220,6 +245,7 @@ def main():
         optimizer.zero_grad()
         loss_accum = 0.0
 
+        # 用梯度累积模拟更大 batch，降低显存压力。
         for micro_step in range(grad_accum):
             try:
                 x, y = next(data_iter)

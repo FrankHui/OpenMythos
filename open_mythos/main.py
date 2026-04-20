@@ -1,3 +1,33 @@
+"""
+OpenMythos 主模型实现（面向初学者说明）
+====================================
+
+这个文件实现了一个可循环深度推理的语言模型，核心结构是：
+1) Prelude（前置常规 Transformer 层）
+2) Recurrent Block（同一组参数循环多次）
+3) Coda（后置常规 Transformer 层）
+
+你可以把它理解为：模型不是一味“加层数”，而是把一段“思考模块”反复调用，
+从而在参数不暴涨的情况下增加推理深度。
+
+关键组件：
+- GQAttention / MLAttention：两种注意力实现（GQA / MLA）
+- MoEFFN：稀疏专家前馈层（MoE）
+- LTIInjection：保证循环状态稳定（谱半径受约束）
+- ACTHalting：按 token 自适应停止循环
+- LoRAAdapter：每个循环步增加轻量深度适配
+
+建议阅读顺序：
+MythosConfig -> TransformerBlock -> RecurrentBlock -> OpenMythos.forward/generate
+
+References:
+- Universal Transformer (ACT): https://arxiv.org/abs/1807.03819
+- Parcae (stable looped LM): https://arxiv.org/abs/2604.12946
+- Reasoning with latent thoughts: https://arxiv.org/abs/2502.17416
+- DeepSeekMoE: https://arxiv.org/abs/2401.06066
+- GQA: https://arxiv.org/abs/2305.13245
+"""
+
 from dataclasses import dataclass
 from typing import Optional
 
@@ -152,8 +182,11 @@ def apply_rope(x: torch.Tensor, freqs_cis: torch.Tensor) -> torch.Tensor:
     Returns:
         Rotated tensor of the same shape and dtype as x
     """
+    # 把最后一维两两打包为复数，便于用一次复数乘法完成旋转。
     xc = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
+    # 按当前序列长度截取位置频率，并扩展到 batch/head 维度。
     freqs_cis = freqs_cis[: x.shape[1]].unsqueeze(0).unsqueeze(2)
+    # 旋转后再转回实数表示，保持原始 dtype。
     return torch.view_as_real(xc * freqs_cis).flatten(-2).to(x.dtype)
 
 
@@ -220,6 +253,7 @@ class GQAttention(nn.Module):
         k = apply_rope(k, freqs_cis)
 
         if kv_cache is not None:
+            # 增量解码时把历史 K/V 与当前 step 的 K/V 直接拼接。
             if cache_key in kv_cache:
                 k = torch.cat([kv_cache[cache_key]["k"], k], dim=1)
                 v = torch.cat([kv_cache[cache_key]["v"], v], dim=1)
@@ -356,6 +390,7 @@ class MLAttention(nn.Module):
         k_rope = apply_rope(k_rope, freqs_cis)  # (B, T, H, rope_dim) ← cached
 
         if kv_cache is not None:
+            # MLA 缓存的是压缩 latent（c_kv）和 rope key，而不是完整 K/V。
             if cache_key in kv_cache:
                 c_kv = torch.cat([kv_cache[cache_key]["c_kv"], c_kv], dim=1)
                 k_rope = torch.cat([kv_cache[cache_key]["k_rope"], k_rope], dim=1)
@@ -478,7 +513,7 @@ class MoEFFN(nn.Module):
         topk_scores, topk_idx = scores.topk(self.topk, dim=-1)
         topk_scores = topk_scores / topk_scores.sum(dim=-1, keepdim=True)  # renorm
 
-        # routed expert dispatch (token-level scatter)
+        # routed expert dispatch（逐 top-k 槽位再逐 expert 处理）
         out = torch.zeros_like(flat)
         for i in range(self.topk):
             expert_ids = topk_idx[:, i]
@@ -813,11 +848,14 @@ class RecurrentBlock(nn.Module):
         h_out = torch.zeros_like(h)
 
         for t in range(n_loops):
+            # 1) 注入 loop 索引信号：让同一组权重在不同循环步学到不同“功能相位”。
             h_loop = loop_index_embedding(h, t, self.loop_dim)
             combined = self.norm(h_loop + e)
             cache_key = f"recurrent_loop_{t}"
+            # 2) 循环块计算 + 深度 LoRA 细调。
             trans_out = self.block(combined, freqs_cis, mask, kv_cache, cache_key)
             trans_out = trans_out + self.lora(trans_out, t)
+            # 3) 稳定注入更新：h <- A*h + B*e + trans_out。
             h = self.injection(h, e, trans_out)
 
             p = self.act(h)  # (B, T)
@@ -954,6 +992,7 @@ class OpenMythos(nn.Module):
         device = input_ids.device
 
         x = self.embed(input_ids)
+        # cache_offset 让 RoPE 位置与“全局时间步”对齐，避免分块解码位置错位。
         freqs_cis = (
             self.freqs_cis_mla if self.cfg.attn_type == "mla" else self.freqs_cis
         )[:T]
@@ -1002,6 +1041,7 @@ class OpenMythos(nn.Module):
         """
         kv_cache: dict = {}
         for step in range(max_new_tokens):
+            # 第一步喂完整 prompt；后续只喂最后一个 token，依赖 KV cache 提速。
             cur_ids = input_ids if step == 0 else input_ids[:, -1:]
             logits = self.forward(cur_ids, n_loops=n_loops, kv_cache=kv_cache)
             logits = logits[:, -1, :] / temperature

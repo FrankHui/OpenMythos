@@ -1,9 +1,29 @@
+"""
+Tokenizer 测试（新手说明）
+========================
+
+本测试文件主要验证三件事：
+1) tokenizer 能正常加载；
+2) `encode/decode/vocab_size` 接口行为稳定；
+3) 基础 round-trip（文本 -> token -> 文本）可用。
+
+这些测试不是为了追求“语义完全一致”，而是做接口与回归保护：
+一旦 tokenizer 模型或封装方式变化，能够第一时间发现兼容性问题。
+
+References:
+- HuggingFace tokenizer guide:
+  https://huggingface.co/docs/transformers/main_classes/tokenizer
+- PyTest fixtures:
+  https://docs.pytest.org/en/stable/how-to/fixtures.html
+"""
+
 import pytest
 from open_mythos.tokenizer import MythosTokenizer
 
 
 @pytest.fixture(scope="module")
 def tokenizer():
+    # fixture 只初始化一次，减少重复加载 tokenizer 的开销。
     tok = MythosTokenizer()
     print(f"\nLoaded tokenizer: {tok.tokenizer.name_or_path}")
     return tok
@@ -48,6 +68,7 @@ def test_roundtrip(tokenizer):
     print(f"original:  '{original}'")
     print(f"token ids: {ids}")
     print(f"recovered: '{recovered}'")
+    # 不强求逐字完全相同，主要验证 encode/decode 基本可逆与接口稳定。
     assert original in recovered or recovered in original
 
 
